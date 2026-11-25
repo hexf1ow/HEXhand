@@ -180,13 +180,54 @@ function Invoke-CancelCommand($ToolInput) {
 }
 
 function Invoke-Read($ToolInput) {
+    # Caps mirror the Rust core (MAX_READ_BYTES / MAX_READ_BATCH_BYTES). Without
+    # them a remote read streamed the whole file back - a 26 MB roadmap became a
+    # 58 MB JSON response and blew the client's 64 MB limit.
+    $capFile  = 512 * 1024
+    $capTotal = 512 * 1024
+    $binaryExt = @('.png','.jpg','.jpeg','.gif','.bmp','.ico','.webp','.pdf','.zip','.gz',
+                   '.tgz','.tar','.7z','.rar','.exe','.dll','.so','.dylib','.bin','.db',
+                   '.sqlite','.pyc','.onnx','.pt','.whisper','.mp3','.mp4','.mov','.wav')
     $parts = @()
+    $used = 0
     foreach ($p in $ToolInput.paths) {
         $full = In-Workspace ([string]$p)
         if (-not (Test-Path $full)) { $parts += ("--- " + $p + " ---`n(not found)"); continue }
-        $text = Get-Content $full -Raw -ErrorAction SilentlyContinue
-        if ($null -eq $text) { $text = "" }
-        $parts += ("--- " + $p + " ---`n" + $text)
+        if (Test-Path $full -PathType Container) {
+            $parts += ("--- " + $p + " ---`n(is a folder - use search to look inside it)")
+            continue
+        }
+        $fi = New-Object System.IO.FileInfo $full
+        $len = [int64]$fi.Length
+        if ($binaryExt -contains $fi.Extension.ToLower()) {
+            $parts += ("--- " + $p + " ---`n(binary file, " + $len + " bytes - not returned as text)")
+            continue
+        }
+        $remaining = $capTotal - $used
+        if ($remaining -le 0) {
+            $parts += ("--- " + $p + " ---`n(skipped: " + $capTotal + "-byte read budget for this call is already used)")
+            continue
+        }
+        $take = [int][Math]::Min($len, [Math]::Min($capFile, $remaining))
+        if ($take -lt 1) { $parts += ("--- " + $p + " ---`n(empty file)"); continue }
+        $buf = New-Object byte[] $take
+        $read = 0
+        $fs = [System.IO.File]::OpenRead($full)
+        try { $read = $fs.Read($buf, 0, $take) } finally { $fs.Close() }
+        $sniff = [Math]::Min($read, 4096)
+        $isBin = $false
+        for ($i = 0; $i -lt $sniff; $i++) { if ($buf[$i] -eq 0) { $isBin = $true; break } }
+        if ($isBin) {
+            $parts += ("--- " + $p + " ---`n(binary file, " + $len + " bytes - not returned as text)")
+            continue
+        }
+        $text = [System.Text.Encoding]::UTF8.GetString($buf, 0, $read)
+        $used += $read
+        $note = ""
+        if ($read -lt $len) {
+            $note = "`n[... truncated: file is " + $len + " bytes, showing the first " + $read + " bytes. Use search to find the section you need, then read that smaller file.]"
+        }
+        $parts += ("--- " + $p + " ---`n" + $text + $note)
     }
     return Text-Result ($parts -join "`n`n")
 }

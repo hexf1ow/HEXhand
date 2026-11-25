@@ -183,8 +183,14 @@ function Invoke-Read($ToolInput) {
     # Caps mirror the Rust core (MAX_READ_BYTES / MAX_READ_BATCH_BYTES). Without
     # them a remote read streamed the whole file back - a 26 MB roadmap became a
     # 58 MB JSON response and blew the client's 64 MB limit.
-    $capFile  = 512 * 1024
-    $capTotal = 512 * 1024
+    # 8 MB: 8x clear of the 64 MB transport ceiling, and still more text than any
+    # model can ingest (~2M tokens). Override with HEXHAND_MAX_READ_BYTES.
+    $capFile  = 8 * 1024 * 1024
+    $capTotal = 8 * 1024 * 1024
+    if ($env:HEXHAND_MAX_READ_BYTES -as [int]) {
+        $capFile  = [int]$env:HEXHAND_MAX_READ_BYTES
+        $capTotal = [int]$env:HEXHAND_MAX_READ_BYTES
+    }
     $binaryExt = @('.png','.jpg','.jpeg','.gif','.bmp','.ico','.webp','.pdf','.zip','.gz',
                    '.tgz','.tar','.7z','.rar','.exe','.dll','.so','.dylib','.bin','.db',
                    '.sqlite','.pyc','.onnx','.pt','.whisper','.mp3','.mp4','.mov','.wav')
